@@ -23,9 +23,16 @@ function Test-RSSFeedValidation {
     try {
         # Load the RSS feed as XML
         [xml]$rss = Get-Content "feed.rss" -Raw
+
+        function Get-NamespacedChild {
+            param($Node, [string]$Prefix, [string]$LocalName)
+            return @($Node.ChildNodes | Where-Object { $_.Prefix -eq $Prefix -and $_.LocalName -eq $LocalName }) | Select-Object -First 1
+        }
         
         # Check required elements
         $checks = @()
+        $channelImage = Get-NamespacedChild -Node $rss.rss.channel -Prefix 'itunes' -LocalName 'image'
+        $channelCategories = @($rss.rss.channel.ChildNodes | Where-Object { $_.Prefix -eq 'itunes' -and $_.LocalName -eq 'category' })
         
         # Channel-level checks
         $checks += @{
@@ -42,8 +49,8 @@ function Test-RSSFeedValidation {
         
         $checks += @{
             Name = "iTunes Image"
-            Test = $rss.rss.channel.'itunes:image' -ne $null
-            Value = $rss.rss.channel.'itunes:image'.href
+            Test = $channelImage -ne $null -and -not [string]::IsNullOrWhiteSpace($channelImage.GetAttribute('href'))
+            Value = $channelImage.GetAttribute('href')
         }
         
         $checks += @{
@@ -60,8 +67,8 @@ function Test-RSSFeedValidation {
         
         $checks += @{
             Name = "iTunes Categories"
-            Test = $rss.rss.channel.'itunes:category' -ne $null
-            Value = $rss.rss.channel.'itunes:category'.Count
+            Test = $channelCategories.Count -gt 0
+            Value = $channelCategories.Count
         }
         
         # Episode-level checks
@@ -74,6 +81,8 @@ function Test-RSSFeedValidation {
         
         if ($episodeCount -gt 0) {
             $firstEpisode = $rss.rss.channel.item[0]
+            $firstEpisodeImage = Get-NamespacedChild -Node $firstEpisode -Prefix 'itunes' -LocalName 'image'
+            $firstEpisodeSummary = Get-NamespacedChild -Node $firstEpisode -Prefix 'itunes' -LocalName 'summary'
             $checks += @{
                 Name = "Episode Enclosure"
                 Test = $firstEpisode.enclosure -ne $null
@@ -83,13 +92,58 @@ function Test-RSSFeedValidation {
             $checks += @{
                 Name = "Episode GUID"
                 Test = $firstEpisode.guid -ne $null
-                Value = $firstEpisode.guid.'#text'
+                Value = $firstEpisode.guid.InnerText
             }
             
             $checks += @{
                 Name = "Episode iTunes Image"
-                Test = $firstEpisode.'itunes:image' -ne $null
-                Value = $firstEpisode.'itunes:image'.href
+                Test = $firstEpisodeImage -ne $null -and $firstEpisodeImage.GetAttribute('href') -match '^https?://'
+                Value = $firstEpisodeImage.GetAttribute('href')
+            }
+
+            $checks += @{
+                Name = "Episode Summary"
+                Test = $firstEpisodeSummary -ne $null -and -not [string]::IsNullOrWhiteSpace($firstEpisodeSummary.InnerText)
+                Value = $firstEpisodeSummary.InnerText
+            }
+
+            $checks += @{
+                Name = "Episode Description"
+                Test = -not [string]::IsNullOrWhiteSpace($firstEpisode.description)
+                Value = $firstEpisode.description
+            }
+
+            $episodesMissingImage = @($rss.rss.channel.item | Where-Object {
+                $imageNode = Get-NamespacedChild -Node $_ -Prefix 'itunes' -LocalName 'image'
+                -not $imageNode -or [string]::IsNullOrWhiteSpace($imageNode.GetAttribute('href')) -or $imageNode.GetAttribute('href') -notmatch '^https?://'
+            }).Count
+            $checks += @{
+                Name = "All Episodes Have Image"
+                Test = $episodesMissingImage -eq 0
+                Value = "$($episodeCount - $episodesMissingImage)/$episodeCount"
+            }
+
+            $episodesMissingSummary = @($rss.rss.channel.item | Where-Object {
+                $summaryNode = Get-NamespacedChild -Node $_ -Prefix 'itunes' -LocalName 'summary'
+                -not $summaryNode -or [string]::IsNullOrWhiteSpace($summaryNode.InnerText) -or [string]::IsNullOrWhiteSpace($_.description)
+            }).Count
+            $checks += @{
+                Name = "All Episodes Have Summary"
+                Test = $episodesMissingSummary -eq 0
+                Value = "$($episodeCount - $episodesMissingSummary)/$episodeCount"
+            }
+
+            $invalidEnclosures = @($rss.rss.channel.item | Where-Object {
+                $enclosureUrl = [string]$_.enclosure.url
+                if ([string]::IsNullOrWhiteSpace($enclosureUrl)) { return $true }
+                if ($enclosureUrl -match '^https?://') { return $false }
+                if ($enclosureUrl -match '^\d+\.mp3$' -and (Test-Path -Path $enclosureUrl)) { return $false }
+                return $true
+            }).Count
+            $checks += @{
+                Name = "All Episodes Have Audio Enclosure"
+                Test = $invalidEnclosures -eq 0
+                Value = "$($episodeCount - $invalidEnclosures)/$episodeCount"
             }
         }
         
