@@ -123,6 +123,27 @@ function Test-RSSFeedValidation {
                 Value = "$($episodeCount - $episodesMissingImage)/$episodeCount"
             }
 
+            $episodeImageUrls = @($rss.rss.channel.item | ForEach-Object {
+                $imageNode = Get-NamespacedChild -Node $_ -Prefix 'itunes' -LocalName 'image'
+                if ($imageNode) { $imageNode.GetAttribute('href') }
+            })
+            $uniqueEpisodeImages = @($episodeImageUrls | Select-Object -Unique).Count
+            $missingLocalArtwork = @($rss.rss.channel.item | Where-Object {
+                $episodeNode = $_.ChildNodes | Where-Object { $_.LocalName -eq 'episode' } | Select-Object -First 1
+                $episodeNumber = if ($episodeNode) { [string]$episodeNode.InnerText } else { $null }
+                -not $episodeNumber -or -not (Test-Path -Path ('{0}.jpg' -f $episodeNumber))
+            }).Count
+            $checks += @{
+                Name = "Episode Images Are Unique"
+                Test = $uniqueEpisodeImages -eq $episodeCount
+                Value = "$uniqueEpisodeImages/$episodeCount"
+            }
+            $checks += @{
+                Name = "Local Episode Artwork Files"
+                Test = $missingLocalArtwork -eq 0
+                Value = "$($episodeCount - $missingLocalArtwork)/$episodeCount"
+            }
+
             $episodesMissingSummary = @($rss.rss.channel.item | Where-Object {
                 $summaryNode = Get-NamespacedChild -Node $_ -Prefix 'itunes' -LocalName 'summary'
                 -not $summaryNode -or [string]::IsNullOrWhiteSpace($summaryNode.InnerText) -or [string]::IsNullOrWhiteSpace($_.description)
@@ -136,9 +157,11 @@ function Test-RSSFeedValidation {
             $invalidEnclosures = @($rss.rss.channel.item | Where-Object {
                 $enclosureUrl = [string]$_.enclosure.url
                 if ([string]::IsNullOrWhiteSpace($enclosureUrl)) { return $true }
-                if ($enclosureUrl -match '^https?://') { return $false }
-                if ($enclosureUrl -match '^\d+\.mp3$' -and (Test-Path -Path $enclosureUrl)) { return $false }
-                return $true
+                if ($enclosureUrl -notmatch '^https?://') { return $true }
+                if ($enclosureUrl -match '/(\d+)\.mp3$') {
+                    return -not (Test-Path -Path ('{0}.mp3' -f $Matches[1]))
+                }
+                return $false
             }).Count
             $checks += @{
                 Name = "All Episodes Have Audio Enclosure"

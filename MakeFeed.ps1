@@ -185,6 +185,66 @@ function Get-LocalEpisodeMp3Path {
     return Join-Path (Get-Location) ('{0}.mp3' -f $EpisodeNumber)
 }
 
+function Get-PublishedFeedBaseUrl {
+    return 'https://raw.githubusercontent.com/RolfEleveld/Cloud.Army.Rss.Processor/xml'
+}
+
+function Get-PublishedEpisodeImageUrl {
+    param([int]$EpisodeNumber)
+
+    return '{0}/{1}.jpg' -f (Get-PublishedFeedBaseUrl), $EpisodeNumber
+}
+
+function Get-PublishedEpisodeAudioUrl {
+    param([int]$EpisodeNumber)
+
+    return '{0}/{1}.mp3' -f (Get-PublishedFeedBaseUrl), $EpisodeNumber
+}
+
+function Save-EpisodeArtworkJpeg {
+    param(
+        [int]$EpisodeNumber,
+        [string]$SourceUrl
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SourceUrl)) {
+        return $null
+    }
+
+    $jpgPath = Join-Path (Get-Location) ('{0}.jpg' -f $EpisodeNumber)
+    $downloadPath = Join-Path $env:TEMP ('cloudarmy-episode-{0}-art' -f $EpisodeNumber)
+    $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
+
+    try {
+        Invoke-WebRequest -Uri $SourceUrl -OutFile $downloadPath -UseBasicParsing -MaximumRedirection 5 -ErrorAction Stop
+        if ($ffmpeg) {
+            & $ffmpeg.Source -y -i $downloadPath -vf 'scale=1400:1400:flags=lanczos,format=yuvj420p' -frames:v 1 -update 1 -q:v 3 $jpgPath | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $jpgPath)) {
+                throw "FFmpeg could not convert artwork for episode $EpisodeNumber"
+            }
+        }
+        elseif ($SourceUrl -match '\.jpe?g($|\?)') {
+            Copy-Item -Path $downloadPath -Destination $jpgPath -Force
+        }
+        else {
+            throw "FFmpeg is required to convert artwork for episode $EpisodeNumber"
+        }
+
+        Write-Verbose "Saved episode $EpisodeNumber artwork to $jpgPath"
+        return Get-PublishedEpisodeImageUrl -EpisodeNumber $EpisodeNumber
+    }
+    catch {
+        Write-Warning "Could not save artwork for episode ${EpisodeNumber}: $($_.Exception.Message)"
+        if (Test-Path $jpgPath) {
+            return Get-PublishedEpisodeImageUrl -EpisodeNumber $EpisodeNumber
+        }
+        return $SourceUrl
+    }
+    finally {
+        Remove-Item $downloadPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-LocalMp3DurationSeconds {
     param([string]$Mp3Path)
 
@@ -313,7 +373,11 @@ function Get-CloudArmyPodcastPageData {
     # Next.js can emit raw line breaks inside summary strings; keep them JSON-safe.
     $json = $json -replace "`r`n", '\n' -replace "`n", '\n' -replace "`r", '\n'
 
-    $episodes = @($json | ConvertFrom-Json)
+    $parsedEpisodes = ConvertFrom-Json -InputObject $json
+    $episodes = @($parsedEpisodes)
+    if ($episodes.Count -eq 1 -and $episodes[0] -is [System.Array]) {
+        $episodes = @($episodes[0])
+    }
     if ($episodes.Count -eq 0) {
         throw "Episode JSON data feed on $PageUri contained no episodes"
     }
@@ -362,9 +426,13 @@ function Get-RSSEntryForPageDataItem {
         $itemLink = ConvertTo-AbsoluteCloudArmyUrl -Url ("/podcast/episode/{0}/" -f $Item.slug)
         $itemDate = [datetime]::ParseExact([string]$Item.publishedAt, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal)
         $itemGuid = if ($previous -and $previous.Guid) { $previous.Guid } else { [string]$Item.slug }
-        $itemImage = ConvertTo-AbsoluteCloudArmyUrl -Url $Item.image
-        if (-not $itemImage -and $previous -and $previous.Image) {
-            $itemImage = $previous.Image
+        $sourceImage = ConvertTo-AbsoluteCloudArmyUrl -Url $Item.image
+        if (-not $sourceImage -and $previous -and $previous.Image) {
+            $sourceImage = $previous.Image
+        }
+        $itemImage = Save-EpisodeArtworkJpeg -EpisodeNumber ([int]$Item.number) -SourceUrl $sourceImage
+        if (-not $itemImage) {
+            $itemImage = $sourceImage
         }
 
         $itemDuration = $null
@@ -374,10 +442,10 @@ function Get-RSSEntryForPageDataItem {
             $itemLength = Get-AudioContentLength -AudioUrl $itemAudio
         }
         else {
-            $itemAudio = '{0}.mp3' -f $Item.number
+            $itemAudio = Get-PublishedEpisodeAudioUrl -EpisodeNumber ([int]$Item.number)
             $itemLength = [string](Get-Item -Path $localMp3Path).Length
             $itemDuration = Get-LocalMp3DurationSeconds -Mp3Path $localMp3Path
-            Write-Verbose "Using local audio file $itemAudio for episode $($Item.number)"
+            Write-Verbose "Using local audio file $($Item.number).mp3 as $itemAudio for episode $($Item.number)"
         }
 
         if (-not $itemDuration -and $previous -and $previous.Duration) {
