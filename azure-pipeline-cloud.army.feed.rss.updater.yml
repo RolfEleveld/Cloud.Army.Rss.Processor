@@ -13,7 +13,7 @@ schedules:
 
 jobs:
 - job: 'Check_and_update_feed'
-  timeoutInMinutes: 90 # Video-only episodes are recorded in real time on the self-hosted agent
+  timeoutInMinutes: 30
   strategy:
     maxParallel: 1
   pool:
@@ -37,23 +37,15 @@ jobs:
         # git checkout xml
         # Create a checksum for feed
         $oldchecksum = (Get-Content -Path .\feed.rss).GetHashCode()
-        $oldMp3 = @(Get-ChildItem -Path . -Filter '*.mp3' | Select-Object -ExpandProperty Name)
-        $oldJpg = @(Get-ChildItem -Path . -Filter '*.jpg' | ForEach-Object { '{0}:{1}' -f $_.Name, (Get-FileHash $_.FullName).Hash })
-        # Record audio for video-only episodes, then create the RSS feed
-        ./Record-VideoEpisodeAudio.ps1
         ./MakeFeed.ps1
         #Get checksum of new feed.rss
         $newchecksum = (Get-Content -Path .\feed.rss).GetHashCode()
-        $newMp3 = @(Get-ChildItem -Path . -Filter '*.mp3' | Select-Object -ExpandProperty Name)
-        $newJpg = @(Get-ChildItem -Path . -Filter '*.jpg' | ForEach-Object { '{0}:{1}' -f $_.Name, (Get-FileHash $_.FullName).Hash })
-        $mp3Changed = @(Compare-Object -ReferenceObject $oldMp3 -DifferenceObject $newMp3).Count -gt 0
-        $jpgChanged = @(Compare-Object -ReferenceObject $oldJpg -DifferenceObject $newJpg).Count -gt 0
         # See Hashes for old and new feed
-        if ($oldchecksum -ne $newchecksum -or $mp3Changed -or $jpgChanged){
+        if ($oldchecksum -ne $newchecksum){
           Write-Warning ("feed.rss updated with checksum old/new {0}/{1}" -f $oldchecksum, $newchecksum)
           # Commit generated feed artifacts against the XML branch
           git add --all
-          git add -f -- feed.rss *.mp3 *.jpg
+          git add -f -- feed.rss
           git commit -m "Updated feed.rss"
           git push origin HEAD:xml
         }

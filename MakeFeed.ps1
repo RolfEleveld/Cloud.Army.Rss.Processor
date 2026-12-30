@@ -179,94 +179,54 @@ function Test-HasRemoteAudioUrl {
     return $Item.audioUrl -and $Item.audioUrl -ne '$undefined'
 }
 
-function Get-LocalEpisodeMp3Path {
-    param([int]$EpisodeNumber)
+function Test-HasYouTubeId {
+    param($Item)
 
-    return Join-Path (Get-Location) ('{0}.mp3' -f $EpisodeNumber)
+    return $Item.youtubeId -and $Item.youtubeId -ne '$undefined'
 }
 
-function Get-PublishedFeedBaseUrl {
-    return 'https://raw.githubusercontent.com/RolfEleveld/Cloud.Army.Rss.Processor/xml'
+function Get-YouTubeWatchUrl {
+    param([string]$YouTubeId)
+
+    return 'https://www.youtube.com/watch?v={0}' -f $YouTubeId
 }
 
-function Get-PublishedEpisodeImageUrl {
-    param([int]$EpisodeNumber)
+function Test-RemoteUrlExists {
+    param([string]$Url)
 
-    return '{0}/{1}.jpg' -f (Get-PublishedFeedBaseUrl), $EpisodeNumber
-}
-
-function Get-PublishedEpisodeAudioUrl {
-    param([int]$EpisodeNumber)
-
-    return '{0}/{1}.mp3' -f (Get-PublishedFeedBaseUrl), $EpisodeNumber
-}
-
-function Save-EpisodeArtworkJpeg {
-    param(
-        [int]$EpisodeNumber,
-        [string]$SourceUrl
-    )
-
-    if ([string]::IsNullOrWhiteSpace($SourceUrl)) {
-        return $null
-    }
-
-    $jpgPath = Join-Path (Get-Location) ('{0}.jpg' -f $EpisodeNumber)
-    $downloadPath = Join-Path $env:TEMP ('cloudarmy-episode-{0}-art' -f $EpisodeNumber)
-    $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
-
-    try {
-        Invoke-WebRequest -Uri $SourceUrl -OutFile $downloadPath -UseBasicParsing -MaximumRedirection 5 -ErrorAction Stop
-        if ($ffmpeg) {
-            & $ffmpeg.Source -y -i $downloadPath -vf 'scale=1400:1400:flags=lanczos,format=yuvj420p' -frames:v 1 -update 1 -q:v 3 $jpgPath | Out-Null
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $jpgPath)) {
-                throw "FFmpeg could not convert artwork for episode $EpisodeNumber"
-            }
-        }
-        elseif ($SourceUrl -match '\.jpe?g($|\?)') {
-            Copy-Item -Path $downloadPath -Destination $jpgPath -Force
-        }
-        else {
-            throw "FFmpeg is required to convert artwork for episode $EpisodeNumber"
-        }
-
-        Write-Verbose "Saved episode $EpisodeNumber artwork to $jpgPath"
-        return Get-PublishedEpisodeImageUrl -EpisodeNumber $EpisodeNumber
-    }
-    catch {
-        Write-Warning "Could not save artwork for episode ${EpisodeNumber}: $($_.Exception.Message)"
-        if (Test-Path $jpgPath) {
-            return Get-PublishedEpisodeImageUrl -EpisodeNumber $EpisodeNumber
-        }
-        return $SourceUrl
-    }
-    finally {
-        Remove-Item $downloadPath -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Get-LocalMp3DurationSeconds {
-    param([string]$Mp3Path)
-
-    $ffprobe = Get-Command ffprobe -ErrorAction SilentlyContinue
-    if (-not $ffprobe) {
-        return $null
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        return $false
     }
 
     try {
-        $durationText = & $ffprobe.Source -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 $Mp3Path
-        if ($LASTEXITCODE -eq 0 -and $durationText) {
-            $seconds = [double]$durationText
-            if ($seconds -gt 0) {
-                return [int][Math]::Round($seconds)
-            }
-        }
+        $response = Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -MaximumRedirection 5 -ErrorAction Stop
+        return [int]$response.StatusCode -ge 200 -and [int]$response.StatusCode -lt 400
     }
     catch {
-        Write-Verbose "Could not read MP3 duration for $Mp3Path : $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Get-OriginalEpisodeImageUrl {
+    param([string]$SourceUrl)
+
+    $absoluteUrl = ConvertTo-AbsoluteCloudArmyUrl -Url $SourceUrl
+    if (-not $absoluteUrl) {
+        return $null
     }
 
-    return $null
+    if ($absoluteUrl -match '\.jpe?g($|\?)') {
+        return $absoluteUrl
+    }
+
+    $jpegCandidate = $absoluteUrl -replace '\.(webp|png)($|\?)', '.jpg$2'
+    if ($jpegCandidate -ne $absoluteUrl -and (Test-RemoteUrlExists -Url $jpegCandidate)) {
+        Write-Verbose "Using original JPEG artwork $jpegCandidate"
+        return $jpegCandidate
+    }
+
+    Write-Verbose "No original JPEG artwork found for $absoluteUrl; using the source image URL"
+    return $absoluteUrl
 }
 
 function Import-PreviousFeedEpisodes {
@@ -403,10 +363,10 @@ function Get-RSSEntryForPageDataItem {
     )
 
     process {
-        $localMp3Path = Get-LocalEpisodeMp3Path -EpisodeNumber ([int]$Item.number)
-        $hasLocalMp3 = Test-Path -Path $localMp3Path
-        if (-not (Test-HasRemoteAudioUrl -Item $Item) -and -not $hasLocalMp3) {
-            Write-Warning "Skipping episode $($Item.number) '$($Item.title)' because the JSON data feed has no audio URL and no local $($Item.number).mp3 file is present"
+        $hasAudio = Test-HasRemoteAudioUrl -Item $Item
+        $hasVideo = Test-HasYouTubeId -Item $Item
+        if (-not $hasAudio -and -not $hasVideo) {
+            Write-Warning "Skipping episode $($Item.number) '$($Item.title)' because the JSON data feed has no audio URL and no YouTube id"
             return
         }
         if ([string]::IsNullOrWhiteSpace($Item.summary)) {
@@ -422,30 +382,36 @@ function Get-RSSEntryForPageDataItem {
         }
 
         $itemTitle = ConvertTo-RssText -Text ("{0} {1}" -f $Item.number, $Item.title)
-        $itemSummary = ConvertTo-RssText -Text $Item.summary
-        $itemLink = ConvertTo-AbsoluteCloudArmyUrl -Url ("/podcast/episode/{0}/" -f $Item.slug)
+        $videoUrl = $null
+        if (-not $hasAudio -and $hasVideo) {
+            $videoUrl = Get-YouTubeWatchUrl -YouTubeId ([string]$Item.youtubeId)
+        }
+        $summaryText = [string]$Item.summary
+        if ($videoUrl) {
+            $summaryText = ('{0} Watch the video: {1}' -f $summaryText, $videoUrl).Trim()
+        }
+        $itemSummary = ConvertTo-RssText -Text $summaryText
+        $itemLink = if ($videoUrl) { $videoUrl } else { ConvertTo-AbsoluteCloudArmyUrl -Url ("/podcast/episode/{0}/" -f $Item.slug) }
         $itemDate = [datetime]::ParseExact([string]$Item.publishedAt, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal)
         $itemGuid = if ($previous -and $previous.Guid) { $previous.Guid } else { [string]$Item.slug }
         $sourceImage = ConvertTo-AbsoluteCloudArmyUrl -Url $Item.image
         if (-not $sourceImage -and $previous -and $previous.Image) {
             $sourceImage = $previous.Image
         }
-        $itemImage = Save-EpisodeArtworkJpeg -EpisodeNumber ([int]$Item.number) -SourceUrl $sourceImage
+        $itemImage = Get-OriginalEpisodeImageUrl -SourceUrl $sourceImage
         if (-not $itemImage) {
             $itemImage = $sourceImage
         }
 
         $itemDuration = $null
         $itemLength = $null
-        if (Test-HasRemoteAudioUrl -Item $Item) {
+        $itemAudio = $null
+        if ($hasAudio) {
             $itemAudio = [string]$Item.audioUrl
             $itemLength = Get-AudioContentLength -AudioUrl $itemAudio
         }
-        else {
-            $itemAudio = Get-PublishedEpisodeAudioUrl -EpisodeNumber ([int]$Item.number)
-            $itemLength = [string](Get-Item -Path $localMp3Path).Length
-            $itemDuration = Get-LocalMp3DurationSeconds -Mp3Path $localMp3Path
-            Write-Verbose "Using local audio file $($Item.number).mp3 as $itemAudio for episode $($Item.number)"
+        elseif ($videoUrl) {
+            Write-Verbose "Using YouTube video link $videoUrl for episode $($Item.number)"
         }
 
         if (-not $itemDuration -and $previous -and $previous.Duration) {
@@ -455,11 +421,13 @@ function Get-RSSEntryForPageDataItem {
             $itemDuration = ConvertFrom-DurationLabel -DurationLabel $Item.durationLabel
         }
 
-        if (-not $itemLength -and $previous -and $previous.Length) {
-            $itemLength = $previous.Length
-        }
-        if (-not $itemLength) {
-            $itemLength = '0'
+        if ($hasAudio) {
+            if (-not $itemLength -and $previous -and $previous.Length) {
+                $itemLength = $previous.Length
+            }
+            if (-not $itemLength) {
+                $itemLength = '0'
+            }
         }
 
         $subtitleSource = if ($Item.summary) { $Item.summary } else { $Item.title }
@@ -468,7 +436,7 @@ function Get-RSSEntryForPageDataItem {
         }
         $itemSubtitle = ConvertTo-RssText -Text $subtitleSource
 
-        $rssItem = @(
+        $rssItemParts = @(
             '<item>'
             "<title>$itemTitle</title>"
             "<description>$itemSummary</description>"
@@ -478,17 +446,21 @@ function Get-RSSEntryForPageDataItem {
             "<itunes:duration>$itemDuration</itunes:duration>"
             "<itunes:episode>$($Item.number)</itunes:episode>"
             "<itunes:season>$($Item.season)</itunes:season>"
-            "<enclosure url=""$itemAudio"" length=""$itemLength"" type=""audio/mpeg""/>"
+        )
+        if ($hasAudio) {
+            $rssItemParts += "<enclosure url=""$itemAudio"" length=""$itemLength"" type=""audio/mpeg""/>"
+        }
+        $rssItemParts += @(
             "<guid isPermaLink=""false"">$itemGuid</guid>"
             "<link>$itemLink</link>"
             '<itunes:explicit>no</itunes:explicit>'
             "<itunes:image href=""$itemImage""/>"
             '<itunes:author>Cloud.Army</itunes:author>'
             '</item>'
-        ) -join ''
+        )
 
         Write-Verbose "Item $itemTitle added to feed with image $itemImage"
-        return $rssItem
+        return ($rssItemParts -join '')
     }
 }
 
@@ -520,7 +492,7 @@ function Get-RSSFeedFromCloudArmyWebSite {
         Where-Object {
             $_.publishedAt -and (
                 (Test-HasRemoteAudioUrl -Item $_) -or
-                (Test-Path -Path (Get-LocalEpisodeMp3Path -EpisodeNumber ([int]$_.number)))
+                (Test-HasYouTubeId -Item $_)
             )
         } |
         Sort-Object { [datetime]$_.publishedAt } -Descending |

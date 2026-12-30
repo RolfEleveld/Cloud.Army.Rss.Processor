@@ -83,10 +83,12 @@ function Test-RSSFeedValidation {
             $firstEpisode = $rss.rss.channel.item[0]
             $firstEpisodeImage = Get-NamespacedChild -Node $firstEpisode -Prefix 'itunes' -LocalName 'image'
             $firstEpisodeSummary = Get-NamespacedChild -Node $firstEpisode -Prefix 'itunes' -LocalName 'summary'
+            $firstEpisodeLink = [string]$firstEpisode.link
+            $firstEpisodeEnclosure = if ($firstEpisode.enclosure) { [string]$firstEpisode.enclosure.url } else { $null }
             $checks += @{
                 Name = "Episode Enclosure"
-                Test = $firstEpisode.enclosure -ne $null
-                Value = $firstEpisode.enclosure.url
+                Test = ($firstEpisodeEnclosure -match '^https?://') -or ($firstEpisodeLink -match '^https://www\.youtube\.com/watch\?v=')
+                Value = if ($firstEpisodeEnclosure) { $firstEpisodeEnclosure } else { $firstEpisodeLink }
             }
             
             $checks += @{
@@ -128,20 +130,10 @@ function Test-RSSFeedValidation {
                 if ($imageNode) { $imageNode.GetAttribute('href') }
             })
             $uniqueEpisodeImages = @($episodeImageUrls | Select-Object -Unique).Count
-            $missingLocalArtwork = @($rss.rss.channel.item | Where-Object {
-                $episodeNode = $_.ChildNodes | Where-Object { $_.LocalName -eq 'episode' } | Select-Object -First 1
-                $episodeNumber = if ($episodeNode) { [string]$episodeNode.InnerText } else { $null }
-                -not $episodeNumber -or -not (Test-Path -Path ('{0}.jpg' -f $episodeNumber))
-            }).Count
             $checks += @{
                 Name = "Episode Images Are Unique"
                 Test = $uniqueEpisodeImages -eq $episodeCount
                 Value = "$uniqueEpisodeImages/$episodeCount"
-            }
-            $checks += @{
-                Name = "Local Episode Artwork Files"
-                Test = $missingLocalArtwork -eq 0
-                Value = "$($episodeCount - $missingLocalArtwork)/$episodeCount"
             }
 
             $episodesMissingSummary = @($rss.rss.channel.item | Where-Object {
@@ -154,19 +146,17 @@ function Test-RSSFeedValidation {
                 Value = "$($episodeCount - $episodesMissingSummary)/$episodeCount"
             }
 
-            $invalidEnclosures = @($rss.rss.channel.item | Where-Object {
-                $enclosureUrl = [string]$_.enclosure.url
-                if ([string]::IsNullOrWhiteSpace($enclosureUrl)) { return $true }
-                if ($enclosureUrl -notmatch '^https?://') { return $true }
-                if ($enclosureUrl -match '/(\d+)\.mp3$') {
-                    return -not (Test-Path -Path ('{0}.mp3' -f $Matches[1]))
-                }
-                return $false
+            $invalidMedia = @($rss.rss.channel.item | Where-Object {
+                $enclosureUrl = if ($_.enclosure) { [string]$_.enclosure.url } else { $null }
+                $itemLink = [string]$_.link
+                $hasAudioEnclosure = -not [string]::IsNullOrWhiteSpace($enclosureUrl) -and $enclosureUrl -match '^https?://' -and $enclosureUrl -notmatch '/(\d+)\.mp3$'
+                $hasVideoLink = $itemLink -match '^https://www\.youtube\.com/watch\?v='
+                -not ($hasAudioEnclosure -or $hasVideoLink)
             }).Count
             $checks += @{
-                Name = "All Episodes Have Audio Enclosure"
-                Test = $invalidEnclosures -eq 0
-                Value = "$($episodeCount - $invalidEnclosures)/$episodeCount"
+                Name = "All Episodes Have Audio Enclosure Or Video Link"
+                Test = $invalidMedia -eq 0
+                Value = "$($episodeCount - $invalidMedia)/$episodeCount"
             }
         }
         
