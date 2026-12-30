@@ -13,7 +13,7 @@ schedules:
 
 jobs:
 - job: 'Check_and_update_feed'
-  timeoutInMinutes: 20 # Run forever on self hosted clients
+  timeoutInMinutes: 90 # Video-only episodes are recorded in real time on the self-hosted agent
   strategy:
     maxParallel: 1
   pool:
@@ -37,12 +37,16 @@ jobs:
         # git checkout xml
         # Create a checksum for feed
         $oldchecksum = (Get-Content -Path .\feed.rss).GetHashCode()
-        # Run the create RSS Script
+        $oldMp3 = @(Get-ChildItem -Path . -Filter '*.mp3' | Select-Object -ExpandProperty Name)
+        # Record audio for video-only episodes, then create the RSS feed
+        ./Record-VideoEpisodeAudio.ps1
         ./MakeFeed.ps1
         #Get checksum of new feed.rss
         $newchecksum = (Get-Content -Path .\feed.rss).GetHashCode()
+        $newMp3 = @(Get-ChildItem -Path . -Filter '*.mp3' | Select-Object -ExpandProperty Name)
+        $mp3Changed = @(Compare-Object -ReferenceObject $oldMp3 -DifferenceObject $newMp3).Count -gt 0
         # See Hashes for old and new feed
-        if ($oldchecksum -ne $newchecksum){
+        if ($oldchecksum -ne $newchecksum -or $mp3Changed){
           Write-Warning ("feed.rss updated with checksum old/new {0}/{1}" -f $oldchecksum, $newchecksum)
           # Commit against XML branch
           git add --all
