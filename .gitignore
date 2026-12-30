@@ -348,3 +348,8 @@ MigrationBackup/
 
 # Ionide (cross platform F# VS Code tools) working folder
 .ionide/
+
+# Generated feed artifacts are published on the xml branch, not on main.
+feed.rss
+*.mp3
+*.jpg

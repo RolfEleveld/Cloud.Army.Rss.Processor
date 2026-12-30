@@ -2,7 +2,7 @@
 
 This repository builds a podcast RSS feed for the CloudArmy show *Understanding Consumer Neuroscience*. Podcast apps cannot subscribe to the website pages directly, so the processor reads the public episode data published on [cloud.army/podcast](https://cloud.army/podcast/) and writes a standard RSS 2.0 feed with iTunes podcast tags.
 
-The generated feed lives in `feed.rss`. A scheduled Azure DevOps pipeline regenerates that file and publishes it on the `xml` branch when the content changes. Podcast players can then subscribe to the published feed URL.
+The `main` branch holds the feed builder. Generated files such as `feed.rss`, recorded MP3 audio, and episode artwork are published on the `xml` branch. A scheduled Azure DevOps pipeline regenerates those files on `xml` when the content changes. Podcast players can then subscribe to the published feed URL.
 
 ## Purpose
 
@@ -79,7 +79,7 @@ If a video-only episode has no local MP3 yet, `MakeFeed.ps1` skips that episode 
 | FFmpeg / ffprobe | Encodes captured WAV audio as MP3, converts episode artwork to JPEG, and reads local MP3 duration. |
 | Windows WASAPI playback device | Loopback capture records the default output device while the video plays. |
 | Interactive desktop session | Headed Chromium playback and audible loopback capture need a logged-on Windows session. |
-| Git | The pipeline commits an updated `feed.rss`, episode MP3 files, and episode JPEG artwork to the `xml` branch. The generator also reads the published `xml` feed to preserve episode GUIDs. |
+| Git | The pipeline commits an updated `feed.rss`, episode MP3 files, and episode JPEG artwork to the `xml` branch. `main` keeps the builder only. The generator also reads the published `xml` feed to preserve episode GUIDs. |
 | Azure DevOps self-hosted agent (`HomePool`) | Runs the scheduled feed update. |
 
 The website JSON is the source of truth. If CloudArmy changes the podcast page structure or stops embedding the episode array, `MakeFeed.ps1` will fail until the extractor is updated.
@@ -112,7 +112,7 @@ Validate the generated file:
 pwsh -NoProfile -File .\Test-RSSFeed.ps1 -TestValidation
 ```
 
-Review `feed.rss` and any new `<episode number>.mp3` files before committing. A successful local run writes episode items that keep the website JSON summary and image. Video-only episodes appear in the feed after their MP3 has been recorded.
+Review `feed.rss`, any new `<episode number>.mp3` files, and the generated `<episode number>.jpg` artwork before publishing them on `xml`. Keep those generated files off `main`. A successful local run writes episode items that keep the website JSON summary and image. Video-only episodes appear in the feed after their MP3 has been recorded.
 
 ## Repository layout
 
@@ -123,9 +123,9 @@ Review `feed.rss` and any new `<episode number>.mp3` files before committing. A 
 | `WasapiLoopbackRecorder.cs` | Captures the default Windows playback device to WAV. |
 | `MakeFeed.ps1` | Downloads the podcast page, reads the episode JSON, and writes `feed.rss`. |
 | `Test-RSSFeed.ps1` | Validates the generated feed for podcast-player compatibility. |
-| `feed.rss` | The generated RSS document. |
-| `<episode number>.mp3` | Recorded audio for a video-only episode, published next to the feed and referenced by a fully qualified enclosure URL. |
-| `<episode number>.jpg` | Unique episode artwork published next to the feed. |
+| `feed.rss` | The generated RSS document, published on the `xml` branch. |
+| `<episode number>.mp3` | Recorded audio for a video-only episode, published on `xml` and referenced by a fully qualified enclosure URL. |
+| `<episode number>.jpg` | Unique episode artwork, published on `xml` next to the feed. |
 | `package.json` | Node dependency list for Playwright. |
 | `azure-pipeline-cloud.army.feed.rss.updater.yml` | Daily build that records missing episode audio, regenerates the feed, and publishes when it changes. |
 | `LICENSE` | MIT license. |
